@@ -7,6 +7,7 @@
     <title>Acqua TEC | Sistema de Gestão</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
     <link rel="stylesheet" href="css/style.css">
 </head>
 
@@ -22,6 +23,7 @@
                     <button class="active" data-page="inicio"><span>⌂</span>Visão geral</button>
                     <button data-page="clientes"><span>♙</span>Clientes</button>
                     <button data-page="laudos"><span>▤</span>Gerador de laudos</button>
+                    <button data-page="registro-mensal"><span>▤</span>Registro mensal</button>
                     <button data-page="contratos"><span>▧</span>Contratos</button>
                     <button data-page="dados"><span>▦</span>Dados e backup</button>
                     <button data-page="certificado"><span>▣</span>Certificado digital</button>
@@ -217,6 +219,56 @@
                                 navegador.</small></div>
                     </div>
                     <div id="history" class="empty">Nenhum pacote gerado nesta sessão.</div>
+                </div>
+            </section>
+            <section class="view" id="page-registro-mensal">
+                <div class="heading">
+                    <div>
+                        <div class="eyebrow">Registro de atividades</div>
+                        <h1>Registro mensal</h1>
+                        <p class="sub">Gere um registro mensal das coletas, análises e tratamentos realizados, separado
+                            dos laudos técnicos.</p>
+                    </div>
+                </div>
+                <div class="panel">
+                    <div class="step"><span class="stepnum">1</span>
+                        <div><b>Importe o arquivo mensal</b><br>Selecione a planilha de coletas e o mês que deseja
+                            registrar.</div>
+                    </div>
+                    <div class="formgrid">
+                        <div class="field"><label>Arquivo mensal de coletas (.XLSX)</label><input type="file"
+                                id="clientReportFile" accept=".xlsx,.xls"></div>
+                        <div class="field"><label>Período do registro</label><input type="month"
+                                id="clientReportPeriod"></div>
+                    </div>
+                    <div class="actions"><button class="btn primary" id="prepareClientReports">Ler arquivo e conferir
+                            clientes</button></div>
+                    <p class="hint">O arquivo deve conter a aba “Respostas ao formulário 1” e a coluna
+                        “Cliente/Condomínio”. Será gerado um PDF de registro por cliente, com as coletas, parâmetros
+                        analisados e tratamentos informados; os arquivos serão baixados juntos em um ZIP.</p>
+                    <div id="clientReportStatus" class="statusbox"></div>
+                </div>
+                <div class="panel" id="clientReportMappingPanel" style="display:none">
+                    <div class="cardhead">
+                        <div><b>Conferência dos clientes</b><small>Associe os nomes dos pontos de coleta ao cliente
+                                correspondente. Os registros associados serão reunidos no mesmo PDF.</small></div>
+                        <span class="tag" id="clientReportRowsCount">0 nomes</span>
+                    </div>
+                    <div class="tablewrap">
+                        <table class="checktable">
+                            <thead>
+                                <tr>
+                                    <th>Nome no arquivo</th>
+                                    <th>Registros</th>
+                                    <th>Cliente do registro</th>
+                                </tr>
+                            </thead>
+                            <tbody id="clientReportMappingBody"></tbody>
+                        </table>
+                    </div>
+                    <div class="actions"><button class="btn primary" id="generateClientReports">Gerar registros mensais
+                            (.ZIP)</button></div>
+                    <div id="clientReportGenerateStatus" class="statusbox"></div>
                 </div>
             </section>
             <section class="view" id="page-contratos">

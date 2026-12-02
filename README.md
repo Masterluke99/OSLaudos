@@ -18,6 +18,10 @@ Não é necessário instalar pacotes Python para o uso básico. Mantenha a janel
 
 O CSV de medições precisa ter uma coluna `Cliente`. São aceitos separadores por vírgula, ponto e vírgula ou tabulação. Uma nova importação é acrescentada ao histórico; o mesmo arquivo não pode ser importado duas vezes.
 
+## Registro mensal de atividades
+
+Use a tela **Registro mensal**, separada do gerador de laudos, para selecionar o arquivo `.xlsx` de coletas e o mês desejado. A planilha deve conter a aba `Respostas ao formulário 1` com a coluna `Cliente/Condomínio`. Confira os vínculos entre os nomes dos pontos de coleta e os clientes cadastrados; os dados associados ao mesmo cliente serão reunidos em um PDF próprio. Os PDFs são entregues juntos em um arquivo ZIP e incluem total de coletas, médias dos parâmetros, alertas de cloro zerado e o detalhamento dos tratamentos registrados.
+
 ## PDF e ZIP
 
 A geração de PDF/ZIP usa bibliotecas carregadas da internet; é necessária conexão para carregar essas bibliotecas.

@@ -1,6 +1,7 @@
 
 const LEGACY_KEY = 'acquatec_clientes_v1';
 let clients = [], measurements = [], mapping = [], generated = 0, measurementsPendingSave = false;
+let clientReportRows = [], clientReportAliases = [], clientReportMapping = [];
 async function saveClients() {
     const response = await fetch('/api/clients', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(clients) });
     if (!response.ok) { const detail = await response.json().catch(() => ({})); throw new Error(detail.error || 'Não foi possível salvar os clientes no banco SQLite.'); }
@@ -38,7 +39,7 @@ function updateMetrics() {
 function go(p) {
     document.querySelectorAll('.view').forEach(x => x.classList.remove('active'));
     document.getElementById('page-' + p).classList.add('active'); document.querySelectorAll('.nav button').forEach(x => x.classList.toggle('active', x.dataset.page === p));
-    document.getElementById('breadcrumb').textContent = ({ inicio: 'Visão geral', clientes: 'Clientes', laudos: 'Gerador de laudos', contratos: 'Contratos', dados: 'Dados e backup', certificado: 'Certificado digital' })[p]
+    document.getElementById('breadcrumb').textContent = ({ inicio: 'Visão geral', clientes: 'Clientes', laudos: 'Gerador de laudos', 'registro-mensal': 'Registro mensal', contratos: 'Contratos', dados: 'Dados e backup', certificado: 'Certificado digital' })[p]
 }
 document.querySelectorAll('.nav button').forEach(b => b.onclick = () => {
     go(b.dataset.page);
@@ -526,6 +527,288 @@ document.getElementById('generate').onclick = async () => {
 function renderHistory() {
     let h = JSON.parse(localStorage.getItem('acquatec_history') || '[]'); document.getElementById('history').innerHTML = h.length ? h.map(x => `<div style="padding:9px 0;border-bottom:1px solid #edf1f1;font-size:12px"><b>${x.count} laudo(s)</b> <span class="muted">· ${x.date}</span></div>`).join('') : 'Nenhum pacote gerado nesta sessão.'
 }
+
+function reportDate(value) {
+    if (value instanceof Date && !Number.isNaN(value.getTime())) return value;
+    const raw = String(value ?? '').trim();
+    let match = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+    if (match) return new Date(+match[1], +match[2] - 1, +match[3], +(match[4] || 0), +(match[5] || 0), +(match[6] || 0));
+    match = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+    if (match) return new Date(+match[3], +match[2] - 1, +match[1], +(match[4] || 0), +(match[5] || 0), +(match[6] || 0));
+    return null;
+}
+function reportNumber(value) {
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    let raw = String(value ?? '').trim();
+    if (!raw) return null;
+    raw = raw.replace(/^(-?\d{1,2})\s+(\d)$/, '$1.$2').replace(/\s/g, '').replace(',', '.');
+    const number = Number(raw);
+    return Number.isFinite(number) ? number : null;
+}
+function reportValue(row, ...keys) {
+    return val(row, ...keys);
+}
+function reportSafeName(value) {
+    return String(value || 'Cliente').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'Cliente';
+}
+function reportPeriodFromDate(date) {
+    return date ? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}` : '';
+}
+function reportNumberText(value) {
+    return value === null ? '—' : value.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+function reportDisplayNumber(value) {
+    const number = reportNumber(value);
+    return number === null ? String(value ?? '—') : number.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
+}
+function reportSummaries(rows) {
+    const average = (...keys) => {
+        const values = rows.map(row => reportNumber(reportValue(row, ...keys))).filter(value => value !== null);
+        return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
+    };
+    return {
+        count: rows.length,
+        chlorine: average('Cloro Livre'),
+        ph: average('PH', 'pH'),
+        alkalinity: average('Alcalinidade'),
+        zeroChlorine: rows.filter(row => reportNumber(reportValue(row, 'Cloro Livre')) === 0).length
+    };
+}
+function suggestedReportClient(name) {
+    const directMatch = bestMatch(name);
+    if (directMatch) return directMatch;
+    const ignored = new Set(['condominio', 'residencial', 'edificio', 'edifício', 'piscina', 'grande', 'pequena', 'media', 'média', 'adulto', 'infantil']);
+    const tokens = String(name).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+        .split(/[^a-z0-9]+/).filter(token => token.length > 2 && !ignored.has(token));
+    if (!tokens.length) return '';
+    const scored = clients.map(client => {
+        const clientTokens = new Set(String(client.Cliente).normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase().split(/[^a-z0-9]+/).filter(token => token.length > 2 && !ignored.has(token)));
+        return { id: client.id, score: tokens.filter(token => clientTokens.has(token)).length };
+    }).sort((a, b) => b.score - a.score);
+    return scored.length && scored[0].score > 0 && (!scored[1] || scored[0].score > scored[1].score) ? scored[0].id : '';
+}
+function updateClientReportButton() {
+    document.getElementById('generateClientReports').disabled =
+        !clientReportRows.length || !clientReportAliases.length || clientReportMapping.some(id => !id);
+}
+function buildClientReportMappings() {
+    const body = document.getElementById('clientReportMappingBody');
+    body.innerHTML = '';
+    clientReportAliases.forEach((alias, index) => {
+        const options = '<option value="">— Selecione o cliente —</option>' + clients.map(client =>
+            `<option value="${esc(client.id)}" ${clientReportMapping[index] === client.id ? 'selected' : ''}>${esc(client.Cliente)}</option>`
+        ).join('');
+        const row = document.createElement('tr');
+        row.innerHTML = `<td><b>${esc(alias.name)}</b></td><td>${alias.count}</td><td><select data-index="${index}">${options}</select></td>`;
+        body.appendChild(row);
+    });
+    body.querySelectorAll('select').forEach(select => select.onchange = () => {
+        clientReportMapping[Number(select.dataset.index)] = select.value;
+        updateClientReportButton();
+    });
+    document.getElementById('clientReportRowsCount').textContent = `${clientReportAliases.length} nomes`;
+    document.getElementById('clientReportMappingPanel').style.display = 'block';
+    updateClientReportButton();
+}
+document.getElementById('prepareClientReports').onclick = async () => {
+    try {
+        clientReportRows = [];
+        clientReportAliases = [];
+        clientReportMapping = [];
+        document.getElementById('clientReportMappingPanel').style.display = 'none';
+        document.getElementById('generateClientReports').disabled = true;
+        if (!window.XLSX) throw Error('A biblioteca de planilhas não carregou. Verifique a conexão com a internet e recarregue a página.');
+        if (!clients.length) throw Error('Cadastre os clientes antes de gerar os relatórios.');
+        const file = document.getElementById('clientReportFile').files[0];
+        if (!file) throw Error('Selecione a planilha de coletas.');
+        const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
+        const mainSheetName = workbook.SheetNames.find(name => norm(name) === norm('Respostas ao formulário 1'));
+        if (!mainSheetName) throw Error('A planilha não contém a aba “Respostas ao formulário 1”.');
+        const sheet = workbook.Sheets[mainSheetName];
+        const rows = XLSX.utils.sheet_to_json(sheet, { defval: '', raw: false, dateNF: 'yyyy-mm-dd hh:mm:ss' });
+        const validRows = rows.filter(row => reportValue(row, 'Cliente/Condomínio', 'Cliente'));
+        if (!validRows.length) throw Error('A aba principal não contém registros com cliente informado.');
+        if (!validRows.some(row => reportValue(row, 'Carimbo de data/hora', 'Data/Hora', 'Data'))) {
+            throw Error('A aba principal não contém a coluna de data/hora das coletas.');
+        }
+        clientReportRows = validRows;
+        const groups = new Map();
+        validRows.forEach(row => {
+            const name = String(reportValue(row, 'Cliente/Condomínio', 'Cliente')).trim();
+            const key = norm(name);
+            if (!groups.has(key)) groups.set(key, { name, count: 0 });
+            groups.get(key).count++;
+        });
+        clientReportAliases = [...groups.values()];
+        clientReportMapping = clientReportAliases.map(alias => suggestedReportClient(alias.name));
+        const periodInput = document.getElementById('clientReportPeriod');
+        if (!periodInput.value) {
+            const firstDate = validRows.map(row => reportDate(reportValue(row, 'Carimbo de data/hora', 'Data/Hora', 'Data')))
+                .find(date => date !== null);
+            periodInput.value = reportPeriodFromDate(firstDate);
+        }
+        buildClientReportMappings();
+        msg('clientReportStatus', `${validRows.length} coletas carregadas de “${mainSheetName}”. Confira o período e os vínculos.`);
+        document.getElementById('clientReportGenerateStatus').textContent = '';
+    } catch (error) {
+        msg('clientReportStatus', error.message, 'err');
+    }
+};
+function drawClientReportTableHeader(doc, columns, x, y) {
+    const height = 8;
+    doc.setFillColor(0, 131, 163);
+    doc.rect(x, y, columns.reduce((sum, column) => sum + column.width, 0), height, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.7);
+    doc.setTextColor(255, 255, 255);
+    let currentX = x;
+    columns.forEach(column => {
+        const lines = doc.splitTextToSize(column.label, column.width - 3);
+        doc.text(lines, currentX + 1.5, y + 3.2);
+        currentX += column.width;
+    });
+    doc.setTextColor(51, 51, 51);
+    return y + height;
+}
+function createClientReportPdf(client, rows, period, logoBase64) {
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+    const pageWidth = doc.internal.pageSize.getWidth();
+    const pageHeight = doc.internal.pageSize.getHeight();
+    const margin = 10;
+    const columns = [
+        { key: 'date', label: 'Data e hora', width: 31 },
+        { key: 'pool', label: 'Cliente / ponto', width: 30 },
+        { key: 'chlorine', label: 'Cloro (ppm)', width: 17 },
+        { key: 'ph', label: 'pH', width: 14 },
+        { key: 'alkalinity', label: 'Alcalinidade (ppm)', width: 22 },
+        { key: 'treatment', label: 'Tratamento realizado', width: 55 },
+        { key: 'responsible', label: 'Responsável', width: 26 },
+        { key: 'technical', label: 'Avaliação técnica', width: 42 },
+        { key: 'visual', label: 'Aspecto visual', width: 40 }
+    ];
+    const stats = reportSummaries(rows);
+    const [year, month] = period.split('-');
+    const periodText = `${month}/${year}`;
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(0, 131, 163);
+    doc.setFontSize(9);
+    doc.text('ACQUA TEC ANÁLISES', margin, 10);
+    doc.setFontSize(15);
+    doc.text('REGISTRO MENSAL DE ATIVIDADES', margin, 18);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(51, 51, 51);
+    doc.setFontSize(10);
+    doc.text(`Cliente: ${client.Cliente}`, margin, 25, { maxWidth: 225 });
+    doc.text(`Período: ${periodText}`, margin, 31);
+    if (logoBase64) doc.addImage(logoBase64, 'PNG', pageWidth - 37, 5, 27, 18);
+
+    const metrics = [
+        ['Total de coletas', String(stats.count)],
+        ['Média de cloro (ppm)', reportNumberText(stats.chlorine)],
+        ['Média de pH', reportNumberText(stats.ph)],
+        ['Média de alcalinidade (ppm)', reportNumberText(stats.alkalinity)],
+        ['Cloro zerado', String(stats.zeroChlorine)]
+    ];
+    const cardY = 35, cardHeight = 14, cardWidth = (pageWidth - margin * 2) / metrics.length;
+    metrics.forEach((metric, index) => {
+        const x = margin + index * cardWidth;
+        doc.setFillColor(240, 247, 248);
+        doc.roundedRect(x + 1, cardY, cardWidth - 2, cardHeight, 1, 1, 'F');
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.5);
+        doc.setTextColor(80, 90, 95);
+        doc.text(metric[0], x + 3, cardY + 5);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.setTextColor(0, 131, 163);
+        doc.text(metric[1], x + 3, cardY + 11);
+    });
+    let y = drawClientReportTableHeader(doc, columns, margin, 52);
+    rows.forEach(row => {
+        const date = reportDate(reportValue(row, 'Carimbo de data/hora', 'Data/Hora', 'Data'));
+        const values = {
+            date: date ? date.toLocaleString('pt-BR') : 'Data inválida',
+            pool: reportValue(row, 'Cliente/Condomínio', 'Cliente'),
+            chlorine: reportDisplayNumber(reportValue(row, 'Cloro Livre')),
+            ph: reportDisplayNumber(reportValue(row, 'PH', 'pH')),
+            alkalinity: reportDisplayNumber(reportValue(row, 'Alcalinidade')),
+            treatment: reportValue(row, 'Tratamento realizado', 'Tratamento'),
+            responsible: reportValue(row, 'Responsável', 'Responsavel'),
+            technical: reportValue(row, 'Avaliação Técnica', 'Observações', 'Observacao'),
+            visual: reportValue(row, 'Aspecto Visual')
+        };
+        const cellLines = columns.map(column => {
+            const value = values[column.key];
+            return doc.splitTextToSize(value === '' || value === null || value === undefined ? '—' : String(value), column.width - 3);
+        });
+        const rowHeight = Math.max(6, ...cellLines.map(lines => lines.length * 3.1 + 2));
+        if (y + rowHeight > pageHeight - 10) {
+            doc.addPage();
+            y = drawClientReportTableHeader(doc, columns, margin, 10);
+        }
+        let x = margin;
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.7);
+        doc.setTextColor(51, 51, 51);
+        columns.forEach((column, index) => {
+            doc.text(cellLines[index], x + 1.5, y + 3.2);
+            x += column.width;
+        });
+        doc.setDrawColor(224, 232, 234);
+        doc.line(margin, y + rowHeight, pageWidth - margin, y + rowHeight);
+        y += rowHeight;
+    });
+    doc.setFontSize(7);
+    doc.setTextColor(100, 100, 100);
+    doc.text(`Gerado em ${new Date().toLocaleString('pt-BR')}`, margin, pageHeight - 4);
+    const filename = `Registro_Mensal_${reportSafeName(client.Cliente)}_${year}-${month}.pdf`;
+    return { filename, pdf: doc.output('arraybuffer') };
+}
+document.getElementById('generateClientReports').onclick = async () => {
+    try {
+        if (!window.jspdf || !window.JSZip) throw Error('As bibliotecas de PDF/ZIP não carregaram. Verifique a conexão com a internet e recarregue a página.');
+        const period = document.getElementById('clientReportPeriod').value;
+        if (!/^\d{4}-\d{2}$/.test(period)) throw Error('Selecione o período dos relatórios.');
+        if (clientReportMapping.some(id => !id)) throw Error('Associe todos os nomes da planilha a um cliente.');
+        const [year, month] = period.split('-').map(Number);
+        const periodRows = clientReportRows.filter(row => {
+            const date = reportDate(reportValue(row, 'Carimbo de data/hora', 'Data/Hora', 'Data'));
+            return date && date.getFullYear() === year && date.getMonth() + 1 === month;
+        });
+        if (!periodRows.length) throw Error('Não há coletas no período selecionado.');
+        const clientById = new Map(clients.map(client => [client.id, client]));
+        const idByAlias = new Map(clientReportAliases.map((alias, index) => [norm(alias.name), clientReportMapping[index]]));
+        const grouped = new Map();
+        periodRows.forEach(row => {
+            const sourceName = String(reportValue(row, 'Cliente/Condomínio', 'Cliente')).trim();
+            const clientId = idByAlias.get(norm(sourceName));
+            if (!grouped.has(clientId)) grouped.set(clientId, []);
+            grouped.get(clientId).push(row);
+        });
+        if (!confirm(`Gerar ${grouped.size} PDF(s), um por cliente, com ${periodRows.length} coleta(s) de ${String(month).padStart(2, '0')}/${year}, e baixar em um ZIP?`)) return;
+        msg('clientReportGenerateStatus', 'Gerando registros mensais em PDF...');
+        const logoBase64 = await obterLogoBase64();
+        const zip = new JSZip();
+        for (const [clientId, rows] of grouped) {
+            const client = clientById.get(clientId);
+            if (!client) throw Error('Um dos clientes selecionados não está mais cadastrado.');
+            const report = createClientReportPdf(client, rows, period, logoBase64);
+            zip.file(report.filename, report.pdf);
+        }
+        const blob = await zip.generateAsync({ type: 'blob' });
+        const url = URL.createObjectURL(blob), link = document.createElement('a');
+        link.href = url;
+        link.download = `Registros_Mensais_Clientes_${year}-${String(month).padStart(2, '0')}.zip`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 3000);
+        msg('clientReportGenerateStatus', `${grouped.size} registros mensais em PDF gerados e baixados em ${link.download}.`);
+    } catch (error) {
+        msg('clientReportGenerateStatus', error.message, 'err');
+    }
+};
 
 function csvCell(value) { let s = String(value ?? ''); return '"' + s.replace(/"/g, '""') + '"' }
 async function hashText(text) {
