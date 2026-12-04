@@ -530,11 +530,44 @@ function renderHistory() {
 
 function reportDate(value) {
     if (value instanceof Date && !Number.isNaN(value.getTime())) return value;
+    if (typeof value === 'number' && Number.isFinite(value) && value > 1 && value < 100000) {
+        const serial = new Date((value - 25569) * 86400 * 1000);
+        if (!Number.isNaN(serial.getTime())) return serial;
+    }
     const raw = String(value ?? '').trim();
+    if (!raw) return null;
+    if (/^\d{4,5}(?:[.,]\d+)?$/.test(raw)) {
+        const serial = Number(raw.replace(',', '.'));
+        if (serial > 20000 && serial < 100000) {
+            const excelDate = new Date((serial - 25569) * 86400 * 1000);
+            if (!Number.isNaN(excelDate.getTime())) return excelDate;
+        }
+    }
+
     let match = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
     if (match) return new Date(+match[1], +match[2] - 1, +match[3], +(match[4] || 0), +(match[5] || 0), +(match[6] || 0));
-    match = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
-    if (match) return new Date(+match[3], +match[2] - 1, +match[1], +(match[4] || 0), +(match[5] || 0), +(match[6] || 0));
+
+    match = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:[, ]?[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+    if (match) {
+        let first = +match[1], second = +match[2];
+        let day, month;
+        if (first > 12) { day = first; month = second; }
+        else if (second > 12) { day = second; month = first; }
+        else { day = first; month = second; }
+        if (day >= 1 && day <= 31 && month >= 1 && month <= 12) {
+            return new Date(+match[3], month - 1, day, +(match[4] || 0), +(match[5] || 0), +(match[6] || 0));
+        }
+    }
+
+    match = raw.match(/^(\d{1,2})\s+de\s+(janeiro|fevereiro|março|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s+de\s+(\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/i);
+    if (match) {
+        const months = ['janeiro', 'fevereiro', 'marco', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+        const monthName = norm(match[2]).replace(/^marco$/, 'marco');
+        const monthIndex = months.findIndex(name => norm(name) === monthName);
+        if (monthIndex >= 0) {
+            return new Date(+match[3], monthIndex, +match[1], +(match[4] || 0), +(match[5] || 0), +(match[6] || 0));
+        }
+    }
     return null;
 }
 function reportNumber(value) {
@@ -634,6 +667,12 @@ document.getElementById('prepareClientReports').onclick = async () => {
             throw Error('A aba principal não contém a coluna de data/hora das coletas.');
         }
         clientReportRows = validRows;
+        const recognizedDates = validRows.filter(row =>
+            reportDate(reportValue(row, 'Carimbo de data/hora', 'Data/Hora', 'Data')) !== null
+        ).length;
+        if (!recognizedDates) {
+            throw Error('Não foi possível reconhecer as datas da planilha. Confira o formato da coluna de data/hora.');
+        }
         const groups = new Map();
         validRows.forEach(row => {
             const name = String(reportValue(row, 'Cliente/Condomínio', 'Cliente')).trim();
